@@ -132,11 +132,15 @@ void MultiFramedRTPSource::doGetNextFrame() {
 }
 
 void MultiFramedRTPSource::doGetNextFrame1() {
+  fprintf(stderr, "doGetNextFrame1: fNeedDelivery=%d, fTo=%p, fMaxSize=%u, fSavedTo=%p, fSavedMaxSize=%u\n", 
+          fNeedDelivery, (void*)fTo, fMaxSize, (void*)fSavedTo, fSavedMaxSize);
   while (fNeedDelivery) {
     // If we already have packet data available, then deliver it now.
     Boolean packetLossPrecededThis;
     BufferedPacket* nextPacket
       = fReorderingBuffer->getNextCompletedPacket(packetLossPrecededThis);
+    fprintf(stderr, "doGetNextFrame1: nextPacket=%p, packetLossPrecededThis=%d\n", 
+            (void*)nextPacket, packetLossPrecededThis);
     if (nextPacket == NULL) break;
 
     fNeedDelivery = False;
@@ -145,31 +149,39 @@ void MultiFramedRTPSource::doGetNextFrame1() {
       // Before using the packet, check whether it has a special header
       // that needs to be processed:
       unsigned specialHeaderSize;
+      fprintf(stderr, "doGetNextFrame1: processing special header\n");
       if (!processSpecialHeader(nextPacket, specialHeaderSize)) {
 	// Something's wrong with the header; reject the packet:
+	fprintf(stderr, "doGetNextFrame1: processSpecialHeader failed, rejecting packet\n");
 	fReorderingBuffer->releaseUsedPacket(nextPacket);
 	fNeedDelivery = True;
 	continue;
       }
+      fprintf(stderr, "doGetNextFrame1: specialHeaderSize=%u, skipping\n", specialHeaderSize);
       nextPacket->skip(specialHeaderSize);
     }
 
     // Check whether we're part of a multi-packet frame, and whether
     // there was packet loss that would render this packet unusable:
+    fprintf(stderr, "doGetNextFrame1: fCurrentPacketBeginsFrame=%d, packetLossPrecededThis=%d, fPacketLossInFragmentedFrame=%d\n",
+            fCurrentPacketBeginsFrame, packetLossPrecededThis, fPacketLossInFragmentedFrame);
     if (fCurrentPacketBeginsFrame) {
       if (packetLossPrecededThis || fPacketLossInFragmentedFrame) {
 	// We didn't get all of the previous frame.
 	// Forget any data that we used from it:
+	fprintf(stderr, "doGetNextFrame1: resetting frame buffer due to packet loss\n");
 	fTo = fSavedTo; fMaxSize = fSavedMaxSize;
 	fFrameSize = 0;
       }
       fPacketLossInFragmentedFrame = False;
     } else if (packetLossPrecededThis) {
       // We're in a multi-packet frame, with preceding packet loss
+      fprintf(stderr, "doGetNextFrame1: setting fPacketLossInFragmentedFrame=True\n");
       fPacketLossInFragmentedFrame = True;
     }
     if (fPacketLossInFragmentedFrame) {
       // This packet is unusable; reject it:
+      fprintf(stderr, "doGetNextFrame1: rejecting packet due to fPacketLossInFragmentedFrame\n");
       fReorderingBuffer->releaseUsedPacket(nextPacket);
       fNeedDelivery = True;
       continue;
@@ -177,11 +189,14 @@ void MultiFramedRTPSource::doGetNextFrame1() {
 
     // The packet is usable. Deliver all or part of it to our caller:
     unsigned frameSize;
+    fprintf(stderr, "doGetNextFrame1: calling nextPacket->use(), fTo=%p, fMaxSize=%u\n", 
+            (void*)fTo, fMaxSize);
     nextPacket->use(fTo, fMaxSize, frameSize, fNumTruncatedBytes,
 		    fCurPacketRTPSeqNum, fCurPacketRTPTimestamp,
 		    fPresentationTime, fCurPacketHasBeenSynchronizedUsingRTCP,
 		    fCurPacketMarkerBit);
     fFrameSize += frameSize;
+    fprintf(stderr, "doGetNextFrame1: used %u bytes, total fFrameSize=%u\n", frameSize, fFrameSize);
 
     if (!nextPacket->hasUsableData()) {
       // We're completely done with this packet now
@@ -190,6 +205,7 @@ void MultiFramedRTPSource::doGetNextFrame1() {
 
     if (fCurrentPacketCompletesFrame && fFrameSize > 0) {
       // We have all the data that the client wants.
+      fprintf(stderr, "doGetNextFrame1: Frame complete! fFrameSize=%u, calling afterGetting\n", fFrameSize);
       if (fNumTruncatedBytes > 0) {
 	envir() << "MultiFramedRTPSource::doGetNextFrame1(): The total received frame size exceeds the client's buffer size ("
 		<< fSavedMaxSize << ").  "
@@ -209,6 +225,8 @@ void MultiFramedRTPSource::doGetNextFrame1() {
     } else {
       // This packet contained fragmented data, and does not complete
       // the data that the client wants.  Keep getting data:
+      fprintf(stderr, "doGetNextFrame1: Frame incomplete, fCurrentPacketCompletesFrame=%d, fFrameSize=%u\n",
+              fCurrentPacketCompletesFrame, fFrameSize);
       fTo += frameSize; fMaxSize -= frameSize;
       fNeedDelivery = True;
     }
@@ -358,8 +376,9 @@ Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned p
     return False;
   }
 
-  // Get a fresh or reused packet from the buffer pool. The packet will be
-  // properly initialized by the factory/pool implementation.
+  // Get a fresh or reused packet from the buffer pool. We must call reset()
+  // to ensure the packet is in a clean state (especially for JPEG packets
+  // which reserve header space in their reset() method).
   fPacketReadInProgress = NULL; // Ensure we get a fresh packet
   BufferedPacket* bPacket = fReorderingBuffer->getFreePacket(this);
   if (!bPacket) {
@@ -367,8 +386,11 @@ Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned p
     return False;
   }
 
-  // Copy packet data into BufferedPacket buffer. The packet should already
-  // be in a clean state from the factory/pool implementation.
+  // Reset the packet to initialize internal pointers (fHead, fTail).
+  // For JPEGBufferedPacket, this also reserves space for the JPEG header.
+  bPacket->reset();
+
+  // Copy packet data into BufferedPacket buffer.
   if ((unsigned)packetSize > bPacket->bytesAvailable()) {
     // Packet too large for BufferedPacket
     fprintf(stderr, "injectPacket: packetSize %u > bytesAvailable %u\n", packetSize, bPacket->bytesAvailable());
@@ -441,6 +463,15 @@ Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned p
       bPacket->removePadding(numPaddingBytes);
     }
 
+    // Now skip the RTP header to get to the payload
+    fprintf(stderr, "injectPacket: skipping %u bytes of RTP header, dataSize before=%u\n",
+            cursor, bPacket->dataSize());
+    bPacket->skip(cursor);
+    fprintf(stderr, "injectPacket: dataSize after skip=%u, first 8 payload bytes: %02x %02x %02x %02x %02x %02x %02x\n",
+            bPacket->dataSize(),
+            bPacket->data()[0], bPacket->data()[1], bPacket->data()[2], bPacket->data()[3],
+            bPacket->data()[4], bPacket->data()[5], bPacket->data()[6], bPacket->data()[7]);
+
     if (rtpSSRC != fLastReceivedSSRC) {
       fLastReceivedSSRC = rtpSSRC;
       fReorderingBuffer->resetHaveSeenFirstPacket();
@@ -453,14 +484,21 @@ Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned p
 
     struct timeval timeNow; gettimeofday(&timeNow, NULL);
     bPacket->assignMiscParams(rtpSeqNo, rtpTimestamp, presentationTime, hasBeenSyncedUsingRTCP, rtpMarkerBit, timeNow);
-    if (!fReorderingBuffer->storePacket(bPacket)) break;
+    Boolean stored = fReorderingBuffer->storePacket(bPacket);
+    fprintf(stderr, "injectPacket: storePacket returned %d for seq=%u, marker=%d\n", 
+            stored, rtpSeqNo, rtpMarkerBit);
+    if (!stored) break;
 
     readSuccess = True;
   } while (0);
 
-  if (!readSuccess) fReorderingBuffer->freePacket(bPacket);
+  if (!readSuccess) {
+    fprintf(stderr, "injectPacket: readSuccess=False, freeing packet\n");
+    fReorderingBuffer->freePacket(bPacket);
+  }
 
   // Trigger delivery attempt (same as networkReadHandler1)
+  fprintf(stderr, "injectPacket: calling doGetNextFrame1 to trigger delivery\n");
   doGetNextFrame1();
 
   return readSuccess;

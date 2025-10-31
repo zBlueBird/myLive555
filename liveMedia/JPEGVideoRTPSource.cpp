@@ -341,6 +341,8 @@ Boolean JPEGVideoRTPSource
   unsigned Q = (unsigned)headerStart[5];
   unsigned width = (unsigned)headerStart[6] * 8;
   unsigned height = (unsigned)headerStart[7] * 8;
+  fprintf(stderr, "JPEGVideoRTPSource::processSpecialHeader: Offset=%u, Type=%u, Q=%u, width=%u, height=%u\n",
+          Offset, Type, Q, width, height);
   if ((width == 0 || height == 0) && fDefaultWidth != 0 && fDefaultHeight != 0) {
     // Use the default width and height parameters instead:
     width = fDefaultWidth;
@@ -428,6 +430,9 @@ Boolean JPEGVideoRTPSource
   // The RTP "M" (marker) bit indicates the last fragment of a frame:
   ((JPEGBufferedPacket*)packet)->completesFrame
    = fCurrentPacketCompletesFrame = packet->rtpMarkerBit();
+
+  fprintf(stderr, "JPEGVideoRTPSource::processSpecialHeader: fCurrentPacketBeginsFrame=%d, fCurrentPacketCompletesFrame=%d\n",
+          fCurrentPacketBeginsFrame, fCurrentPacketCompletesFrame);
 
   return True;
 }
