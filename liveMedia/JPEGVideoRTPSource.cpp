@@ -29,6 +29,7 @@ public:
 private:
   // Redefined virtual functions:
   virtual void reset();
+  virtual void appendData(unsigned char* newData, unsigned numBytes);
   virtual unsigned nextEnclosedFrameSize(unsigned char*& framePtr,
 					 unsigned dataSize);
 };
@@ -445,6 +446,20 @@ void JPEGBufferedPacket::reset() {
   unsigned offset = MAX_JPEG_HEADER_SIZE;
   if (offset > fPacketSize) offset = fPacketSize; // shouldn't happen
   fHead = fTail = offset;
+  fprintf(stderr, "JPEGBufferedPacket::reset - reserving header space, head/tail set to %u\n", offset);
+}
+
+void JPEGBufferedPacket::appendData(unsigned char* newData, unsigned numBytes) {
+  // Override parent's appendData to handle the JPEG header offset correctly
+  if (numBytes > fPacketSize - fTail) {
+    fprintf(stderr, "JPEGBufferedPacket::appendData - truncating %u bytes to %u (offset=%u)\n",
+            numBytes, fPacketSize - fTail, fHead);
+    numBytes = fPacketSize - fTail;
+  }
+  memmove(&fBuf[fTail], newData, numBytes);
+  fTail += numBytes;
+  fprintf(stderr, "JPEGBufferedPacket::appendData - added %u bytes, new head/tail: %u/%u\n",
+          numBytes, fHead, fTail);
 }
 
 unsigned JPEGBufferedPacket

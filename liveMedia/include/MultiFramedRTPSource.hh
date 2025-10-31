@@ -26,10 +26,19 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 #include "RTPSource.hh"
 #endif
 
+struct sockaddr_storage; // forward declare so injectPacket() can use it in header
+
 class BufferedPacket; // forward
 class BufferedPacketFactory; // forward
 
 class MultiFramedRTPSource: public RTPSource {
+public:
+  // Inject a raw RTP packet into this source for synchronous processing.
+  // The supplied packet data will be copied internally; the caller retains ownership
+  // of the supplied buffer and may free it after this call returns.
+  // Returns True on success (packet accepted), False on error.
+  Boolean injectPacket(unsigned char* packetData, unsigned packetSize, struct sockaddr_storage* fromAddress = NULL);
+
 protected:
   MultiFramedRTPSource(UsageEnvironment& env, Groupsock* RTPgs,
 		       unsigned char rtpPayloadFormat,
@@ -84,6 +93,8 @@ private:
 // "nextEnclosedFrameParameters()".
 
 class BufferedPacket {
+  friend class MultiFramedRTPSource; // Allow MultiFramedRTPSource to call reset()
+
 public:
   BufferedPacket();
   virtual ~BufferedPacket();
@@ -112,6 +123,8 @@ public:
 
   unsigned char* data() const { return &fBuf[fHead]; }
   unsigned dataSize() const { return fTail-fHead; }
+  unsigned head() const { return fHead; } // for debugging
+  unsigned tail() const { return fTail; } // for debugging
   Boolean rtpMarkerBit() const { return fRTPMarkerBit; }
   Boolean& isFirstPacket() { return fIsFirstPacket; }
   unsigned bytesAvailable() const { return fPacketSize - fTail; }

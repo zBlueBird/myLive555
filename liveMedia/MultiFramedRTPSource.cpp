@@ -346,6 +346,126 @@ void MultiFramedRTPSource::networkReadHandler1() {
   // If we didn't get proper data this time, we'll get another chance
 }
 
+Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned packetSize, struct sockaddr_storage* fromAddressPtr) {
+  // Create a BufferedPacket and copy the supplied data into it, then run
+  // the same parsing/validation code as in networkReadHandler1, and store
+  // into the reordering buffer.
+  if (packetData == NULL || packetSize == 0) return False;
+
+  if (!fReorderingBuffer) {
+    // Should not happen
+    fprintf(stderr, "injectPacket: no reordering buffer\n");
+    return False;
+  }
+
+  // Get a fresh or reused packet from the buffer pool. The packet will be
+  // properly initialized by the factory/pool implementation.
+  fPacketReadInProgress = NULL; // Ensure we get a fresh packet
+  BufferedPacket* bPacket = fReorderingBuffer->getFreePacket(this);
+  if (!bPacket) {
+    fprintf(stderr, "injectPacket: getFreePacket returned NULL\n");
+    return False;
+  }
+
+  // Copy packet data into BufferedPacket buffer. The packet should already
+  // be in a clean state from the factory/pool implementation.
+  if ((unsigned)packetSize > bPacket->bytesAvailable()) {
+    // Packet too large for BufferedPacket
+    fprintf(stderr, "injectPacket: packetSize %u > bytesAvailable %u\n", packetSize, bPacket->bytesAvailable());
+    fReorderingBuffer->freePacket(bPacket);
+    return False;
+  }
+  bPacket->appendData(packetData, packetSize);
+
+  // Now parse headers similarly to networkReadHandler1
+  Boolean readSuccess = False;
+  do {
+    struct sockaddr_storage fromAddress;
+    if (fromAddressPtr != NULL) {
+      fromAddress = *fromAddressPtr;
+    } else {
+      memset(&fromAddress, 0, sizeof(fromAddress));
+    }
+
+    // Debug: print first few bytes and size
+    fprintf(stderr, "injectPacket: packet %u bytes, first 8 bytes: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+            bPacket->dataSize(),
+            bPacket->data()[0], bPacket->data()[1], bPacket->data()[2], bPacket->data()[3],
+            bPacket->data()[4], bPacket->data()[5], bPacket->data()[6], bPacket->data()[7]);
+
+    // We never use SRTP in the minimal build.
+    if (fCrypto != NULL) {
+      fprintf(stderr, "injectPacket: error - SRTP not supported in minimal build\n");
+      fReorderingBuffer->freePacket(bPacket);
+      return False;
+    }
+
+    // Debug: print state of packet before we start parsing
+    fprintf(stderr, "injectPacket: packet %u bytes [offset head=%u tail=%u], first 8 bytes: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+            bPacket->dataSize(), bPacket->head(), bPacket->tail(),
+            bPacket->data()[0], bPacket->data()[1], bPacket->data()[2], bPacket->data()[3],
+            bPacket->data()[4], bPacket->data()[5], bPacket->data()[6], bPacket->data()[7]);
+
+    // Check for 12-byte RTP header
+    if (bPacket->dataSize() < 12) break;
+    unsigned rtpHdr = ntohl(*(u_int32_t*)(bPacket->data()));
+    // Copy of ADVANCE: operate on internal buffer pointer by skipping
+    // We'll use a local cursor to walk through the data
+    unsigned cursor = 0;
+    cursor += 4; // rtpHdr already read
+    Boolean rtpMarkerBit = (rtpHdr & 0x00800000) != 0;
+    unsigned rtpTimestamp = ntohl(*(u_int32_t*)(bPacket->data() + cursor)); cursor += 4;
+    unsigned rtpSSRC = ntohl(*(u_int32_t*)(bPacket->data() + cursor)); cursor += 4;
+
+    if ((rtpHdr & 0xC0000000) != 0x80000000) break; // version
+
+    unsigned char rtpPayloadType = (unsigned char)((rtpHdr & 0x007F0000) >> 16);
+    if (rtpPayloadType != rtpPayloadFormat()) break;
+
+    unsigned cc = (rtpHdr >> 24) & 0x0F;
+    if (bPacket->dataSize() < cc*4) break;
+    cursor += cc*4;
+
+    if (rtpHdr & 0x10000000) {
+      if (bPacket->dataSize() < cursor + 4) break;
+      unsigned extHdr = ntohl(*(u_int32_t*)(bPacket->data() + cursor)); cursor += 4;
+      unsigned remExtSize = 4 * (extHdr & 0xFFFF);
+      if (bPacket->dataSize() < cursor + remExtSize) break;
+      cursor += remExtSize;
+    }
+
+    if (rtpHdr & 0x20000000) {
+      if (bPacket->dataSize() == 0) break;
+      unsigned numPaddingBytes = (unsigned)(bPacket->data())[bPacket->dataSize() - 1];
+      if (bPacket->dataSize() < numPaddingBytes) break;
+      bPacket->removePadding(numPaddingBytes);
+    }
+
+    if (rtpSSRC != fLastReceivedSSRC) {
+      fLastReceivedSSRC = rtpSSRC;
+      fReorderingBuffer->resetHaveSeenFirstPacket();
+    }
+    unsigned short rtpSeqNo = (unsigned short)(rtpHdr & 0xFFFF);
+    Boolean usableInJitterCalculation = packetIsUsableInJitterCalculation((bPacket->data()), bPacket->dataSize());
+    struct timeval presentationTime;
+    Boolean hasBeenSyncedUsingRTCP;
+    receptionStatsDB().noteIncomingPacket(rtpSSRC, rtpSeqNo, rtpTimestamp, timestampFrequency(), usableInJitterCalculation, presentationTime, hasBeenSyncedUsingRTCP, bPacket->dataSize());
+
+    struct timeval timeNow; gettimeofday(&timeNow, NULL);
+    bPacket->assignMiscParams(rtpSeqNo, rtpTimestamp, presentationTime, hasBeenSyncedUsingRTCP, rtpMarkerBit, timeNow);
+    if (!fReorderingBuffer->storePacket(bPacket)) break;
+
+    readSuccess = True;
+  } while (0);
+
+  if (!readSuccess) fReorderingBuffer->freePacket(bPacket);
+
+  // Trigger delivery attempt (same as networkReadHandler1)
+  doGetNextFrame1();
+
+  return readSuccess;
+}
+
 
 ////////// BufferedPacket and BufferedPacketFactory implementation /////
 
