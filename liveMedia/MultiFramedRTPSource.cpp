@@ -19,6 +19,9 @@ along with this library; if not, write to the Free Software Foundation, Inc.,
 // complete codec frames (as many as possible) into each RTP packet.
 // Implementation
 
+// Include configuration file to use custom MAX_PACKET_SIZE
+#include "../minimal_build/minimal_build_config.h"
+
 #include "MultiFramedRTPSource.hh"
 #include "RTCP.hh"
 #include "GroupsockHelper.hh"
@@ -507,7 +510,11 @@ Boolean MultiFramedRTPSource::injectPacket(unsigned char* packetData, unsigned p
 
 ////////// BufferedPacket and BufferedPacketFactory implementation /////
 
+// Allow external configuration to override MAX_PACKET_SIZE
+// If not defined externally, use the original default value (65536)
+#ifndef MAX_PACKET_SIZE
 #define MAX_PACKET_SIZE 65536
+#endif
 
 BufferedPacket::BufferedPacket()
   : fPacketSize(MAX_PACKET_SIZE),
@@ -706,6 +713,24 @@ Boolean ReorderingPacketBuffer::storePacket(BufferedPacket* bPacket) {
     fNextExpectedSeqNo = rtpSeqNo; // initialization
     bPacket->isFirstPacket() = True;
     fHaveSeenFirstPacket = True;
+  }
+
+  // ★★★ 新增功能：检测到帧起始包时，清空缓冲区 ★★★
+  // 对于 JPEG，isFirstPacket() 表示 Offset==0（帧起始）
+  // 这样可以确保每个新帧都从干净的缓冲区开始
+  if (bPacket->isFirstPacket() && fHeadPacket != NULL) {
+    fprintf(stderr, "ReorderingPacketBuffer::storePacket: *** New frame start detected (seq=%u), flushing %s packets from buffer ***\n",
+            rtpSeqNo, fHeadPacket == fTailPacket ? "1" : "multiple");
+    // 清空缓冲区中的所有旧包
+    BufferedPacket* oldPacket = fHeadPacket;
+    while (oldPacket != NULL) {
+      BufferedPacket* nextOld = oldPacket->nextPacket();
+      freePacket(oldPacket);
+      oldPacket = nextOld;
+    }
+    fHeadPacket = fTailPacket = NULL;
+    // 重置序号期望，从新帧开始
+    fNextExpectedSeqNo = rtpSeqNo;
   }
 
   // Ignore this packet if its sequence number is less than the one
