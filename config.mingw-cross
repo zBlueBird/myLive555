@@ -1,0 +1,38 @@
+# Configuration for cross-compiling with MinGW from WSL/Linux
+# Using Qt's MinGW 13.1.0 64-bit compiler
+
+# Compiler paths (Windows paths accessible from WSL)
+CROSS_PREFIX = /mnt/d/software/QtInstall/Tools/mingw1310_64/bin
+
+# Compile options (NO_OPENSSL=1 disables TLS/SSL support)
+COMPILE_OPTS = $(INCLUDES) -I. -O2 -DSOCKLEN_T=int -DLOCALE_NOT_USED -D__MINGW32__ -DALLOW_RTSP_SERVER_PORT_REUSE=1 -DNO_OPENSSL=1
+
+# C compiler
+C = c
+C_COMPILER = $(CROSS_PREFIX)/gcc.exe
+C_FLAGS = $(COMPILE_OPTS) -DUSE_OUR_BZERO=1
+
+# C++ compiler  
+CPP = cpp
+CPLUSPLUS_COMPILER = $(CROSS_PREFIX)/g++.exe
+CPLUSPLUS_FLAGS = $(COMPILE_OPTS) -Wall -Wno-deprecated
+
+# Object file extension
+OBJ = o
+
+# Linker
+LINK = $(CROSS_PREFIX)/g++.exe -o 
+LINK_OPTS = -L.
+CONSOLE_LINK_OPTS = $(LINK_OPTS)
+
+# Library linker (use ar for static libraries)
+LIBRARY_LINK = $(CROSS_PREFIX)/ar.exe cr 
+LIBRARY_LINK_OPTS = 
+LIB_SUFFIX = a
+
+# Windows libraries (required for network operations)
+LIBS_FOR_CONSOLE_APPLICATION = -lws2_32 -lwinmm
+LIBS_FOR_GUI_APPLICATION = -lws2_32
+
+# Executable extension
+EXE = .exe

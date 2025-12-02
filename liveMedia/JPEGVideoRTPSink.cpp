@@ -57,6 +57,15 @@ void JPEGVideoRTPSink
 
   u_int8_t mainJPEGHeader[8]; // the special header
   u_int8_t const type = source->type();
+  
+  // Debug: Log every call to see parameters
+  static unsigned callCount = 0;
+  if (++callCount <= 3 || fragmentationOffset == 0) {
+    envir() << "[JPEGVideoRTPSink] doSpecialFrameHandling call #" << callCount 
+            << " offset=" << fragmentationOffset 
+            << " qFactor=" << (unsigned)source->qFactor() 
+            << " remaining=" << numRemainingBytes << "\n";
+  }
 
   mainJPEGHeader[0] = 0; // Type-specific
   mainJPEGHeader[1] = fragmentationOffset >> 16;
@@ -105,6 +114,28 @@ void JPEGVideoRTPSink
 
     setSpecialHeaderBytes(quantizationHeader, quantizationHeaderSize,
 			  sizeof mainJPEGHeader + restartMarkerHeaderSize/* start position */);
+
+    // Debug: dump main JPEG header + first bytes of quantization header and tables
+    do {
+      envir() << "[JPEGVideoRTPSink] First fragment debug:\n";
+      envir() << "  Main: ";
+      for (unsigned i = 0; i < sizeof mainJPEGHeader; ++i) {
+        char buf[8]; sprintf(buf, "%02X ", mainJPEGHeader[i]); envir() << buf;
+      }
+      envir() << "\n  QuantHdr: ";
+      for (unsigned i = 0; i < 4; ++i) {
+        char buf[8]; sprintf(buf, "%02X ", quantizationHeader[i]); envir() << buf;
+      }
+      if (length > 0) {
+        envir() << "\n  QuantTbl[0..31]: ";
+        unsigned dumpLen = length < 32 ? length : 32;
+        for (unsigned i = 0; i < dumpLen; ++i) {
+          char buf[8]; sprintf(buf, "%02X ", quantizationTables[i]); envir() << buf;
+        }
+      }
+      envir() << "\n";
+    } while (0);
+
     delete[] quantizationHeader;
   }
 
